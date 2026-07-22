@@ -14,7 +14,7 @@ use serde_json::Result;
 
 #[derive(Parser)]
 struct Args {
-    /// action can be `idea`, `plan` or `show`
+    /// action can be `idea`, `plan`, `show` or `ok`
     action: String,
     /// title can be avoided, rather filled with time (optional for show)
     #[arg(default_value = "")]
@@ -30,12 +30,16 @@ use info::Spark;
 const DIR: &str = ".spark_data";
 
 fn main() {
-    let spark_home = home_dir().unwrap_or_else(|| {
+    let spark_home = if let Some(home) = home_dir() {
+        let path = home.join(DIR);
+        if !exists(&path).unwrap_or(false) { create_dir(&path).unwrap(); };
+        path
+    } else {
         eprintln!("Couldn't find your home directory, creating data directory");
         let local_data = current_dir().unwrap().join(DIR);
         if !exists(&local_data).unwrap_or(false) { create_dir(&local_data).unwrap(); };
         local_data
-    }).join(DIR);
+    };
 
     let idea_file = spark_home.join("idea.json");
     let plan_file = spark_home.join("plan.json");
@@ -64,11 +68,31 @@ fn main() {
             }
         }
         "show" => {
-            show_ideas(idea_file);
-            show_plans(plan_file);
+            if args.title.is_empty() {
+                show_ideas(&idea_file);
+                show_plans(&plan_file);
+            } else {
+                let found = show_by_title(&idea_file, args.title.as_str()) + 
+                    show_by_title(&plan_file, args.title.as_str());
+                if found == 0 {
+                    println!("No items found with title '{}'.", args.title);
+                }
+            }
+        }
+        "ok" => {
+            if args.title.is_empty() {
+                eprintln!("Error: ok requires a title");
+                return;
+            }
+            let removed = remove_by_title(&idea_file, &args.title) + remove_by_title(&plan_file, &args.title);
+            if removed > 0 {
+                println!("Removed {} item(s) with title '{}'.", removed, args.title);
+            } else {
+                println!("No items found with title '{}'.", args.title);
+            }
         }
         _ => {
-            eprintln!("Unknown action: {}. Use 'idea', 'plan', or 'show'.", args.action);
+            eprintln!("Unknown action: {}. Use 'idea', 'plan', 'show', or 'ok'.", args.action);
         }
     }
 }
@@ -88,7 +112,7 @@ fn add_idea(file: &PathBuf, spark: Spark) -> Result<()> {
 
     println!("You have recorded {} ideas.", data.len());
     let data = serde_json::to_string_pretty(&data)?;
-    write(file, data).ok();
+    write(file, data).unwrap_or_else(|e| eprintln!("Error writing idea: {}", e));
     Ok(())
 }
 
@@ -99,12 +123,12 @@ fn add_plan(file: &PathBuf, spark: Spark) -> Result<()> {
 
     println!("You have recorded {} plans.", data.len());
     let data = serde_json::to_string_pretty(&data)?;
-    write(file, data).ok();
+    write(file, data).unwrap_or_else(|e| eprintln!("Error writing plan: {}", e));
     Ok(())
 }
 
-fn show_ideas(file: PathBuf) {
-    let raw_data = load_json(&file);
+fn show_ideas(file: &PathBuf) {
+    let raw_data = load_json(file);
     let data: Vec<Spark> = serde_json::from_str(&raw_data).unwrap_or_default();
 
     if data.is_empty() {
@@ -114,15 +138,12 @@ fn show_ideas(file: PathBuf) {
 
     println!("\n=== Ideas ({}) ===", data.len());
     for spark in &data {
-        let time_str = spark.time.duration_since(std::time::SystemTime::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        println!("[{}] {}", time_str, spark.content);
+        println!("[{}] {} - {}", spark.time, spark.title, spark.content);
     }
 }
 
-fn show_plans(file: PathBuf) {
-    let raw_data = load_json(&file);
+fn show_plans(file: &PathBuf) {
+    let raw_data = load_json(file);
     let data: Vec<Spark> = serde_json::from_str(&raw_data).unwrap_or_default();
 
     if data.is_empty() {
@@ -132,9 +153,39 @@ fn show_plans(file: PathBuf) {
 
     println!("\n=== Plans ({}) ===", data.len());
     for spark in &data {
-        let time_str = spark.time.duration_since(std::time::SystemTime::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        println!("[{}] {}", time_str, spark.content);
+        println!("[{}] {} - {}", spark.time, spark.title, spark.content);
     }
+}
+
+fn show_by_title(file: &PathBuf, title: &str) -> usize {
+    let raw_data = load_json(file);
+    let data: Vec<Spark> = serde_json::from_str(&raw_data).unwrap_or_default();
+
+    let mut found = 0;
+    for spark in &data {
+        if spark.title == title {
+            println!("[{}] {} - {}", spark.time, spark.title, spark.content);
+            found += 1;
+        }
+    }
+
+    found
+}
+
+fn remove_by_title(file: &PathBuf, title: &str) -> usize {
+    let raw_data = load_json(file);
+    let mut data: Vec<Spark> = serde_json::from_str(&raw_data).unwrap_or_default();
+    let original_len = data.len();
+    data.retain(|spark| spark.title != title);
+    let removed = original_len - data.len();
+
+    if removed > 0 {
+        let json = serde_json::to_string_pretty(&data).unwrap();
+        if write(file, json).is_err() {
+            eprintln!("Error: failed to save after removing '{}'.", title);
+            return 0;
+        }
+    }
+
+    removed
 }
